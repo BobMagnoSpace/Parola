@@ -65,6 +65,13 @@ main{flex:1;display:flex;align-items:center;justify-content:center;min-height:0;
 @keyframes shake{20%,60%{transform:translateX(-6px)}40%,80%{transform:translateX(6px)}}
 @keyframes hop{40%{transform:translateY(-12px)}}
 @media (prefers-reduced-motion: reduce){.tile,.row{animation:none!important}}
+#jollyOffer{max-width:520px;width:100%;margin:0 auto 8px;display:flex;justify-content:center}
+.jo-full{width:100%;background:var(--surface);border:1px solid var(--near);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.jo-full p{margin:0;font-size:.9rem;line-height:1.35}
+.jo-btns{display:flex;gap:8px;flex-wrap:wrap}
+.jo-btns .btn{font-size:.9rem;padding:9px 14px}
+.jo-btns .btn:first-child{background:var(--near)}
+.jo-mini{font-size:.85rem;padding:7px 12px}
 #kb{max-width:520px;width:100%;margin:0 auto;padding-bottom:10px;display:flex;flex-direction:column;gap:7px}
 .krow{display:flex;gap:5px;justify-content:center}
 .key{appearance:none;border:0;border-radius:6px;background:var(--key);color:var(--key-ink);font:700 1rem var(--f-body);text-transform:uppercase;
@@ -176,6 +183,13 @@ input[type=number]{font:500 .95rem var(--f-body);padding:7px 6px;border:1px soli
 </header>
 
 <main><div id="board" aria-label="Griglia di gioco"></div></main>
+<div id="jollyOffer" hidden>
+  <div class="jo-full" id="joFull">
+    <p><b>🃏 Vuoi giocarti il jolly?</b> La partita finisce qui e la tua serie resta salva.</p>
+    <div class="jo-btns"><button class="btn" id="joYes" type="button">Sì, uso il jolly</button><button class="btn ghost" id="joNo" type="button">No, continuo</button></div>
+  </div>
+  <button class="btn ghost jo-mini" id="joMini" type="button" hidden>🃏 Usa il jolly</button>
+</div>
 <div id="kb" aria-label="Tastiera"></div>
 <div id="toast" role="status" hidden></div>
 
@@ -223,7 +237,7 @@ input[type=number]{font:500 .95rem var(--f-body);padding:7px 6px;border:1px soli
       <div class="ex"><div class="tile">v</div><div class="tile">e</div><div class="tile">n</div><div class="tile absent">t</div><div class="tile">o</div></div>
       <p class="note">La T non è nella parola.</p>
       <p class="note" style="margin-top:14px">Una parola nuova ogni giorno a mezzanotte, nel tuo fuso orario. La parola dipende solo dalla data, quindi chi gioca in Italia o in California ha la stessa parola per lo stesso giorno, anche quando cambia l'ora legale.</p>
-      <p class="note">🃏 <b>Jolly:</b> ogni 25 vittorie di fila guadagni un jolly (puoi averne uno alla volta). Se salti un giorno, il jolly viene usato da solo e la serie continua. Vale anche se lasci la partita a metà: a mezzanotte conta come giorno saltato. Se invece arrivi al sesto tentativo senza indovinare, la serie si azzera.</p>
+      <p class="note">🃏 <b>Jolly:</b> ogni 25 vittorie di fila guadagni un jolly (puoi averne uno alla volta). Se salti un giorno, il jolly viene usato da solo e la serie continua. Se hai un jolly e arrivi alla quinta riga senza aver trovato la parola, il gioco ti chiede se vuoi giocartelo: la partita finisce lì e la serie resta salva. Se invece arrivi al sesto tentativo senza indovinare, la serie si azzera.</p>
       <div class="acct">
         <span class="note" id="acctName"></span>
         <button class="btn ghost" id="logoutBtn">Esci</button>
@@ -247,7 +261,7 @@ function dateLabel(){return new Date().toLocaleDateString("it-IT",{weekday:"long
 
 // ---- state ----
 let today=dayNum(), answer=wordFor(today);
-let guesses=[], current="", done=false, won=false, busy=false;
+let guesses=[], current="", done=false, won=false, busy=false, jollyUsed=false, jollyNo=false;
 let records={};   // "g<n>" -> {day,guesses,done,won}
 let base=null;    // imported stats
 let ready=false;
@@ -345,11 +359,29 @@ function submit(){
     setTimeout(()=>{ const t=row.children[c]; if(!reduce) t.classList.add("flip"); setTimeout(()=>{ t.className="tile "+sc[c]+(reduce?"":" flip"); },reduce?0:250); }, c*step);
   }
   setTimeout(()=>{
-    busy=false; paintKb();
+    busy=false; paintKb(); paintOffer();
     if(won){ row.classList.add("win"); const js=computeStats(); if(js.earnedOn===today) setTimeout(()=>toast("🃏 "+js.streak+" di fila: hai guadagnato un jolly!",2600),1900); toast(["Solo la zia!","🚀🚀","👏🏼👏🏼👏🏼","👍","🤔","Daje!!"][r],1800); setTimeout(()=>openStats(),1900); }
     else if(done){ toast("La parola era "+answer.toUpperCase(),3500); setTimeout(()=>openStats(),2600); }
   }, step*LEN+300);
 }
+
+// ---- jolly offer: from the 5th row on, if you hold a jolly ----
+function paintOffer(){
+  const s=ready?computeStats():null;
+  const show=!!(ready && !done && !busy && guesses.length>=4 && s && s.jolly>0);
+  $("jollyOffer").hidden=!show;
+  if(show){ $("joFull").hidden=jollyNo; $("joMini").hidden=!jollyNo; }
+}
+function useJolly(){
+  if(done||busy) return;
+  jollyUsed=true; done=true; won=false; current="";
+  saveGame(); paintBoard(); paintKb(); paintOffer(); header();
+  toast("🃏 Jolly usato: la serie è salva. La parola era "+answer.toUpperCase(),3500);
+  setTimeout(()=>openStats(),2600);
+}
+$("joYes").onclick=useJolly;
+$("joMini").onclick=useJolly;
+$("joNo").onclick=()=>{ jollyNo=true; paintOffer(); };
 
 // ---- persistence ----
 async function api(method,url,body){
@@ -361,7 +393,7 @@ async function api(method,url,body){
 }
 let chain=Promise.resolve(), pending=null;
 function saveGame(){
-  const rec={day:today,guesses:guesses.slice(),done:done,won:won};
+  const rec={day:today,guesses:guesses.slice(),done:done,won:won,jolly:jollyUsed};
   records["g"+today]=rec;
   try{ localStorage.setItem("parola.pending2", JSON.stringify(rec)); }catch(_){}
   pending=rec; flush();
@@ -382,8 +414,8 @@ addEventListener("online",flush);
 function loadToday(){
   const rec=records["g"+today];
   guesses = rec&&Array.isArray(rec.guesses)? rec.guesses.filter(g=>typeof g==="string"&&g.length===LEN).slice(0,ROWS) : [];
-  done=!!(rec&&rec.done); won=!!(rec&&rec.won); current="";
-  paintBoard(); paintKb();
+  done=!!(rec&&rec.done); won=!!(rec&&rec.won); jollyUsed=!!(rec&&rec.jolly); jollyNo=false; current="";
+  paintBoard(); paintKb(); paintOffer();
 }
 
 // ---- stats ----
@@ -394,7 +426,7 @@ function computeStats(){ return statsFor(Object.values(records)); }
 function statsFor(list){
   const byDay={}, dist=[0,0,0,0,0,0]; let played=0;
   list.forEach(r=>{ if(!r||!r.day) return; byDay[r.day]=r;
-    if(r.done){ played++; if(r.won){ const n=r.n!=null?r.n:(r.guesses||[]).length; if(n>=1&&n<=6) dist[n-1]++; } } });
+    if(r.done&&!r.jolly){ played++; if(r.won){ const n=r.n!=null?r.n:(r.guesses||[]).length; if(n>=1&&n<=6) dist[n-1]++; } } });
   const wins=dist.reduce((a,b)=>a+b,0);
   const playedDays=Object.keys(byDay).map(Number).filter(d=>byDay[d].done);
   let streak=0, max=0, jolly=0, usedOn=[], earnedOn=null;
@@ -403,6 +435,7 @@ function statsFor(list){
       const r=byDay[d];
       if(r&&r.done&&r.won){ streak++; if(streak>max) max=streak;
         if(streak%JOLLY_EVERY===0 && jolly===0){ jolly=1; earnedOn=d; } }
+      else if(r&&r.done&&r.jolly){ if(jolly>0){ jolly=0; usedOn.push(d); } else streak=0; }
       else if(r&&r.done){ streak=0; }
       else if(d===today){ /* today not finished yet: nothing to decide */ }
       else if(streak>0 && jolly>0){ jolly=0; usedOn.push(d); }
@@ -451,7 +484,8 @@ async function loadGroup(){
     const st=td(); st.className="big"; st.textContent=x.s.streak+(x.s.jolly?" 🃏":"");
     td().textContent=x.s.max; td().textContent=x.s.pct+"%"; td().textContent=fmt(x.s.avg);
     const t=x.s.byDay[today], o=td(), pill=document.createElement("span");
-    if(t&&t.done){ doneToday++; pill.className="pill "+(t.won?"w":"l"); pill.textContent=t.won?t.n+"/6":"X/6"; o.appendChild(pill); }
+    if(t&&t.done&&t.jolly){ doneToday++; pill.className="pill p"; pill.textContent="🃏 jolly"; o.appendChild(pill); }
+    else if(t&&t.done){ doneToday++; pill.className="pill "+(t.won?"w":"l"); pill.textContent=t.won?t.n+"/6":"X/6"; o.appendChild(pill); }
     else if(t&&t.n){ pill.className="pill p"; pill.textContent="in corso"; o.appendChild(pill); }
     else { o.className="dash"; o.textContent="–"; }
     tb.appendChild(tr);
@@ -471,7 +505,7 @@ $("sheet").addEventListener("click",e=>{ if(e.target.id==="sheet") closeSheet();
 $("shareBtn").onclick=async()=>{
   const em={correct:"🟩",present:"🟨",absent:"⬜"};
   const grid=guesses.map(g=>score(g,answer).map(s=>em[s]).join("")).join("\n");
-  const text="Par🇮🇹la n°"+today+" "+(won?guesses.length:"X")+"/6\n\n"+grid;
+  const text="Par🇮🇹la n°"+today+" "+(won?guesses.length:(jollyUsed?"🃏":"X"))+"/6"+(grid?"\n\n"+grid:"");
   // On phones: open the share sheet (Messages, WhatsApp…). The word itself is never included.
   if(navigator.share){
     try{ await navigator.share({text}); return; }
@@ -549,6 +583,7 @@ document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==
 // Coming back to a finished game: show stats and Condividi straight away, like the old game.
 function jollyNotice(){
   const s=computeStats(), u=s.usedOn[s.usedOn.length-1];
+  if(u && s.byDay[u] && s.byDay[u].jolly) return;
   if(u && u>=today-1 && !done){ try{ if(localStorage.getItem("parola.jollyNote")===String(u)) return; localStorage.setItem("parola.jollyNote",String(u)); }catch(_){}
     setTimeout(()=>toast("🃏 Ieri non hai giocato: il jolly ha salvato la tua serie!",3500),600); }
 }

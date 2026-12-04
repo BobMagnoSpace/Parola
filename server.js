@@ -58,6 +58,22 @@ if (!db.prepare("SELECT v FROM meta WHERE k = 'days2'").get()) {
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 }
 
+// Colonna "jolly": la partita è stata chiusa usando il jolly (la serie resta salva).
+if (!db.prepare("PRAGMA table_info(games)").all().some((c) => c.name === "jolly")) {
+  db.exec("ALTER TABLE games ADD COLUMN jolly INTEGER NOT NULL DEFAULT 0");
+}
+
+// Correzione una tantum (4 dicembre 2026): Sergio non ha giocato la N° 33, si è giocato il jolly.
+if (!db.prepare("SELECT v FROM meta WHERE k = 'sergio33'").get()) {
+  const s = db.prepare("SELECT id FROM users WHERE name = ? COLLATE NOCASE").get("Sergio");
+  if (s) {
+    db.prepare(`INSERT INTO games (user_id, day, guesses, done, won, updated, jolly) VALUES (?, 33, '[]', 1, 0, ?, 1)
+      ON CONFLICT(user_id, day) DO UPDATE SET done = 1, won = 0, jolly = 1, updated = excluded.updated`).run(s.id, Date.now());
+    console.log("Sergio: N° 33 chiusa con il jolly");
+  }
+  db.prepare("INSERT INTO meta (k, v) VALUES ('sergio33', ?)").run(new Date().toISOString());
+}
+
 const q = {
   userByName: db.prepare("SELECT * FROM users WHERE name = ?"),
   addUser: db.prepare("INSERT INTO users (name, pass, created) VALUES (?, ?, ?)"),
@@ -66,12 +82,12 @@ const q = {
   session: db.prepare("SELECT u.id, u.name, u.pass, s.created FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?"),
   delSession: db.prepare("DELETE FROM sessions WHERE token_hash = ?"),
   oldSessions: db.prepare("DELETE FROM sessions WHERE created < ?"),
-  games: db.prepare("SELECT day, guesses, done, won FROM games WHERE user_id = ?"),
+  games: db.prepare("SELECT day, guesses, done, won, jolly FROM games WHERE user_id = ?"),
   game: db.prepare("SELECT guesses, done FROM games WHERE user_id = ? AND day = ?"),
-  putGame: db.prepare(`INSERT INTO games (user_id, day, guesses, done, won, updated) VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(user_id, day) DO UPDATE SET guesses = excluded.guesses, done = excluded.done, won = excluded.won, updated = excluded.updated`),
+  putGame: db.prepare(`INSERT INTO games (user_id, day, guesses, done, won, updated, jolly) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, day) DO UPDATE SET guesses = excluded.guesses, done = excluded.done, won = excluded.won, updated = excluded.updated, jolly = excluded.jolly`),
   base: db.prepare("SELECT data FROM base WHERE user_id = ?"),
-  group: db.prepare("SELECT u.id, u.name, g.day, g.guesses, g.done, g.won FROM users u LEFT JOIN games g ON g.user_id = u.id ORDER BY u.id, g.day"),
+  group: db.prepare("SELECT u.id, u.name, g.day, g.guesses, g.done, g.won, g.jolly FROM users u LEFT JOIN games g ON g.user_id = u.id ORDER BY u.id, g.day"),
   putBase: db.prepare("INSERT INTO base (user_id, data) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET data = excluded.data"),
   delBase: db.prepare("DELETE FROM base WHERE user_id = ?"),
 };
@@ -205,7 +221,7 @@ async function handle(req, res) {
   if (!user) return fail(res, 401, "Accedi per continuare.");
 
   if (m === "GET" && p === "/api/me") {
-    const games = q.games.all(user.id).map((g) => ({ day: g.day, guesses: JSON.parse(g.guesses), done: !!g.done, won: !!g.won }));
+    const games = q.games.all(user.id).map((g) => ({ day: g.day, guesses: JSON.parse(g.guesses), done: !!g.done, won: !!g.won, jolly: !!g.jolly }));
     const b = q.base.get(user.id);
     return json(res, 200, { name: user.name, games, base: b ? JSON.parse(b.data) : null });
   }
@@ -214,7 +230,7 @@ async function handle(req, res) {
     const people = new Map();
     for (const r of q.group.all()) {
       if (!people.has(r.id)) people.set(r.id, { name: r.name, me: r.id === user.id, games: [] });
-      if (r.day != null) people.get(r.id).games.push({ day: r.day, done: !!r.done, won: !!r.won, n: JSON.parse(r.guesses).length });
+      if (r.day != null) people.get(r.id).games.push({ day: r.day, done: !!r.done, won: !!r.won, jolly: !!r.jolly, n: JSON.parse(r.guesses).length });
     }
     return json(res, 200, { people: [...people.values()] });
   }
@@ -225,14 +241,14 @@ async function handle(req, res) {
     const day = Number(mm[1]);
     const g = body.guesses;
     if (!int(day, 1, 999999) || !Array.isArray(g) || g.length > 6 || !g.every((w) => typeof w === "string" && /^[a-z]{5}$/.test(w))) return fail(res, 400, "Partita non valida.");
-    const done = !!body.done, won = !!body.won;
+    const won = !!body.won, jolly = !won && !!body.jolly, done = !!body.done || jolly;
     const prev = q.game.get(user.id, day);
     if (prev) {
       const pg = JSON.parse(prev.guesses);
       // Una partita finita non si cambia, e i tentativi già fatti non si cancellano.
       if (prev.done || g.length < pg.length || pg.some((w, i) => g[i] !== w)) return fail(res, 409, "Questa partita è già stata salvata.");
     }
-    q.putGame.run(user.id, day, JSON.stringify(g), done ? 1 : 0, won ? 1 : 0, Date.now());
+    q.putGame.run(user.id, day, JSON.stringify(g), done ? 1 : 0, won ? 1 : 0, Date.now(), jolly ? 1 : 0);
     return json(res, 200, { ok: true });
   }
   return fail(res, 404, "Non trovato.");
